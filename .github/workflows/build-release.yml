@@ -1,0 +1,63 @@
+name: 构建并发布 APK
+
+# 触发方式：推送到 main 分支，或在 Actions 页面手动触发
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 需要写权限才能创建 tag / Release 并上传产物
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 编译并发布
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Android SDK 并接受许可
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 SDK Platform 36 与 Build Tools
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: 设置 Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: 编译 Debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: 校验 APK 产物
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "未找到 APK: $APK"
+            exit 1
+          fi
+          ls -lh "$APK"
+          sha256sum "$APK"
+
+      - name: 生成时间戳 Tag
+        id: tag
+        run: echo "tag=build-$(date -u +'%Y%m%d-%H%M%S')" >> "$GITHUB_OUTPUT"
+
+      - name: 创建 Release 并上传 APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.tag.outputs.tag }}" \
+            "app/build/outputs/apk/debug/app-debug.apk#app-debug.apk" \
+            --title "${{ steps.tag.outputs.tag }}" \
+            --generate-notes
