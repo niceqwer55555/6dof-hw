@@ -116,8 +116,9 @@ public final class ProbeActivity extends Activity {
         content.addView(replayVisual, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         if (OpenXrCheck.available()) {
             openXr = new Button(this);
-            openXr.setText("检查 OpenXR 头显与手柄");
-            openXr.setOnClickListener(view -> checkOpenXr());
+            openXr.setText("检查 OpenXR 头显与手柄 · 点按 Touch / 长按 Generic");
+            openXr.setOnClickListener(view -> checkOpenXr(false));
+            openXr.setOnLongClickListener(view -> { checkOpenXr(true); return true; });
             content.addView(openXr, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
             openXrHands = new TextView(this);
             openXrHands.setTextSize(18);
@@ -264,17 +265,17 @@ public final class ProbeActivity extends Activity {
         });
     }
 
-    private void checkOpenXr() {
+    private void checkOpenXr(boolean generic) {
         setButtonsEnabled(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         openXrHands.setText("左手柄 · 等待 OpenXR 输入\n右手柄 · 等待 OpenXR 输入");
-        status.setText("正在检查，约 15 秒。扣扳机、按握把或拨摇杆，观察左右手柄的数值。");
-        Path output = getFilesDir().toPath().resolve("openxr-pose.csv");
+        status.setText((generic ? "Generic" : "Touch")+" 正在检查，约 15 秒。扣扳机、按握把或拨摇杆，观察左右手柄的数值。");
+        Path output = getFilesDir().toPath().resolve(generic ? "openxr-generic.csv" : "openxr-pose.csv");
         worker.execute(() -> {
             String message;
             try {
                 Files.deleteIfExists(output);
-                String[] result = OpenXrCheck.collect(this, 15, (la, lt, lg, lx, ly, ra, rt, rg, rx, ry) -> {
+                String[] result = OpenXrCheck.collect(this, 15, generic, (la, lt, lg, lx, ly, ra, rt, rg, rx, ry) -> {
                     String left = handReadings("左手柄", la, lt, lg, lx, ly);
                     String right = handReadings("右手柄", ra, rt, rg, rx, ry);
                     runOnUiThread(() -> {

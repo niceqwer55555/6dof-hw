@@ -104,15 +104,16 @@ public final class ParallaxVisualProbe {
     private static Result live(UsbManager usb, UsbDevice device, VideoInput video, Runnable ready,
                                ParallaxRuntimePose runtime, Consumer<String> progress, ObjLongConsumer<byte[]> inputs, byte[] template)
             throws IOException, InterruptedException {
-        initialize();
+        boolean cinema = runtime != null && runtime.cinema();
+        if (!cinema) initialize();
         try (var hid = Cv10KitHid.open(usb, device)) {
             var calibration = Cv10KitCalibration.read(hid, Cv10KitCalibration.Component.LOCATOR);
             if (calibration == null) throw new IOException("读不到定位器标定。");
-            byte[] parameters = Cv10KitSlamParameters.encode(Cv10KitCalibration.locatorCameras(calibration.data),
+            byte[] parameters = cinema ? null : Cv10KitSlamParameters.encode(Cv10KitCalibration.locatorCameras(calibration.data),
                     Cv10KitCalibration.locatorImu(calibration.data));
             var imuCount = new AtomicInteger();
             var imuTime = new AtomicLong();
-            var gyro = new GyroTrace(parameters, runtime == null ? null : runtime::publish);
+            var gyro = cinema ? null : new GyroTrace(parameters, runtime == null ? null : runtime::publish);
             var imuArrival = new AtomicLong(System.nanoTime());
             var sensor = Executors.newSingleThreadExecutor();
             var motion = sensor.submit(() -> {
@@ -133,13 +134,18 @@ public final class ParallaxVisualProbe {
                         imuArrival.set(arrival);
                         imuCount.incrementAndGet();
                         if (runtime != null) runtime.observe(lastTime, arrival);
-                        if (template != null) PlaneSetup.motion(imu,arrival);
-                        gyro.imu(imu.deviceNs, imu.gx, imu.gy, imu.gz);
+                        if (template != null && runtime != null) {
+                            runtime.gravity(imu.ay,-imu.ax,imu.az,
+                                    imu.gx*imu.gx + imu.gy*imu.gy + imu.gz*imu.gz);
+                            PlaneSetup.motion(imu,arrival);
+                        }
+                        if (gyro != null) gyro.imu(imu.deviceNs, imu.gx, imu.gy, imu.gz);
                     }
                 }
                 return null;
             });
             try (var hands = template == null ? null : new OpticalHands(calibration.data, template)) {
+                if (hands != null) hands.runtime = runtime;
                 if (runtime != null) optical = hands;
                 if (hands != null) PlaneSetup.connect(runtime,hands,calibration.data,template);
                 return track(parameters, video, motion, imuCount, imuTime, imuArrival, gyro, ready, runtime, progress, hands);
@@ -161,8 +167,9 @@ public final class ParallaxVisualProbe {
         var received = new AtomicInteger();
         var dropped = new AtomicInteger();
         var camera = Executors.newSingleThreadExecutor();
-        try (var odometry = new StereoOdometry(parameters)) {
-            if (hands != null) odometry.useBackgroundOnly();
+        boolean cinema = runtime != null && runtime.cinema();
+        try (var odometry = cinema ? null : new StereoOdometry(parameters)) {
+            if (hands != null && odometry != null) odometry.useBackgroundOnly();
             var capture = camera.submit(() -> {
                 video.capture(seconds, bytes -> {
                     var buffer = ByteBuffer.wrap(bytes);
@@ -208,6 +215,13 @@ public final class ParallaxVisualProbe {
                     }
                     if (frame == null) continue;
                     lastFrame = now;
+                    if (cinema) {
+                        if (progress != null && now >= nextStatus) {
+                            progress.accept("观影模式 · 视点固定，转头使用眼镜 3DoF，无需背景定位。");
+                            nextStatus = now + TimeUnit.SECONDS.toNanos(2);
+                        }
+                        continue;
+                    }
                     if (tracking) {
                         if (trace != null) {
                             trace.log(odometry, frame);
@@ -232,7 +246,8 @@ public final class ParallaxVisualProbe {
                         String state = valid ? "Parallax stereo reference is ready."
                                 : tracking ? "Parallax is waiting for a valid visual pose."
                                 : "Parallax is preparing a stereo reference.";
-                        progress.accept(state + (hands == null ? "" : "\n背景匹配 " + solved + "/" + attempted + " 帧") + " USB: " + received.get() + " · map: " + odometry.landmarkCount()
+                        if (hands != null) state = "空间模式 · " + state;
+                        progress.accept(state + (hands == null ? "" : "\n" + runtime.levelStatus() + "\n背景匹配 " + solved + "/" + attempted + " 帧") + " USB: " + received.get() + " · map: " + odometry.landmarkCount()
                                 + " · luma L/R: " + meanLuma(frame.left()) + "/" + meanLuma(frame.right()));
                         nextStatus = reportedAt + TimeUnit.SECONDS.toNanos(2);
                     }

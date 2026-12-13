@@ -5,13 +5,47 @@
 ## 在 Y700 上用双手柄操作 Wolvic
 
 1. 接好 CV10 和 Par-CG012，唤醒两只原厂手柄。确认 OpenXR Runtime Broker 选择 **Parallax XR**。更新运行时之前先退出 VR 应用，避免旧会话断开。
-2. 进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit**，如需稳定的 3DoF 指向，点击第二项 **启用 Parallax 头显定位 + 双手柄指向（3DoF 模拟位置）**。按提示允许相机和 USB 访问。确认左手和右手均显示「收到数据」。同一页面的「原厂 SDK 实验」是另一个模式。
+2. 进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit**。坐着浏览或看电影时选择「观影模式」，需要探身或横移视点时选择「空间模式」。只需要手柄指向时可以选「启用 Parallax 头显定位 + 双手柄指向（3DoF 模拟位置）」。按提示允许相机和 USB 访问，确认两手均显示「收到数据」。
 3. 打开 Wolvic。面向前方，两只手柄水平前指，分别垂直按下摇杆并保持约 1 秒再松开。转动手腕移动白色射线，指向目标后扣下并松开食指扳机。某一侧偏移时可以单独回正。
 4. 只有一条射线时，先唤醒对应手柄并查看套件页。若启动 VR 客户端后才接上定位器，请退出并重新打开客户端。退出 VR 后可在同页点「停止 OpenXR 定位」释放定位器。
 
-### 校准两只手柄的高度
+### 观影模式与空间模式
 
-进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit → 手柄高度校准**。先让两只手柄水平前指，观察虚拟握把和手掌的高度差。虚拟握把偏高时点「下调 1」，每次下移 1 厘米，偏低时点「上调 1」。另有 5 厘米步进，范围为上下各 20 厘米。「归零」恢复默认值 0。设置会自动保存，按摇杆回正不会清除高度校准。
+切换前先退出 VR 应用，在套件页点击「停止 OpenXR 定位」，待停止后选择模式，再打开应用。头显参考系在 OpenXR 设备创建时确定。
+
+- **观影模式**使用眼镜自身的 3DoF 转动，视点固定在设定眼高。关闭颈部模拟位移和背景定位，转头仍能看向屏幕外。左右、前后移动身体不会改变视点。仍可能有方向漂移。
+- **空间模式**使用房间背景跟踪头部转动和位移，支持地面校准和画面水平微调。
+- 两种模式都用定位器相机跟踪手柄灯环。观影模式按相机曝光时的眼镜朝向和固定视点计算握点，身体平移时手柄可能相对画面移动。需要手柄与房间物体保持对齐时使用空间模式。
+
+用检测工具记录 15 秒，期间转头并交替前伸两只手柄。运行 `python tools/check_cinema.py openxr-pose.csv` 检查观影模式的 LOCAL 和 STAGE 视点、转动和双手光学定位。头显应输出标志 7，手柄有有效光学观测时应输出 15。
+
+[Y700 观影模式 V6 实测](app/build/monado-preview/y700-jitter-v6-cinema.csv) 共 14.99 秒、1,162 次查询。LOCAL 位置始终为 (0, 0, 0) m，STAGE 始终为 (0, 1.5, 0) m。头显相对首次采样的最大转角为 34.72°。左、右握点分别有 1,137 和 1,052 次查询返回标志 15。该记录包含转头和手柄移动，只验证固定视点与手柄定位可同时工作，不能据此判断静止抖动或佩戴时的水平感。
+
+### 华为原厂 6DoF 校准（实验）
+
+进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit**，启用「空间模式」。手柄与地面可以分别校准、分别清除，先后顺序不限。「观影模式」也可以校准手柄。
+
+#### 手柄校准 · 无需背景
+
+1. 眼镜正常朝前。将眼镜和两只手柄放在同一水平硬面上。唤醒手柄，让灯环自然支撑手柄，按键斜朝上。从镜腿向镜头前方看，X/Y 在左，A/B 在右。面对镜头时左右相反。两只灯环分别在镜头中线两侧，间隔 15～25 厘米，离镜头 30～50 厘米。
+2. 打开「手柄校准」，点「开始采样」，静置 5 秒。无需输入桌高。预览显示相对原始光学坐标的平放高度变化，实际佩戴时的变化随距离和姿态而变。预览或关闭不会自动保存。
+3. 点「临时试用」后可关闭弹窗，戴上眼镜，在 Wolvic 中水平握持，前后移动双手，检查虚拟握把高度和射线。试用时保持定位服务运行。回到「手柄校准」可保存或结束试用。停止定位后未保存的试用自动失效。房间内走动仍需有效的头显背景定位。
+4. 「保存手柄校准」将调平与握点补偿保存在当前 Android 设备，按定位器标定和灯环模板区分。更换手机或平板后可以重新校准，无需重测硬件尺寸。「清除手柄校准」保留手动微调和本次地面参考。
+
+#### 地面校准 · 可选
+
+1. 只需眼镜。把眼镜放在水平面上，镜头朝向有细节的静止背景，如门框和家具。打开「地面校准」，输入平面离地高度（0～250 厘米，地面填 0），静置采样 5 秒。
+2. 定位稳定后，核对镜片中心高度并点「应用到本次定位」。仅记住输入的平面高度。空间参考在本次定位有效，停止服务或定位器时钟重置后失效。没有背景或采样失败时保留原设置。清除地面参考不修改手柄校准。
+
+[平面校准计算](app/src/main/java/org/freedesktop/monado/openxr_runtime/PlaneCalibration.java) 使用开发样机实测的镜片中心 22 mm、握把中心 25 mm。两者相差 3 mm。程序用定位器测得的重力方向调平光学坐标，再将两只灯环的高度分别与 3 mm 比较。调平和高度补偿一起应用于光学握点。头显姿态同步换基，避免调平两次。手柄失去光学观测时的估算位置只保留手动微调。当前使用灯环原点近似握把，转腕时仍会有误差。
+
+校准专用匹配允许平放角度，要求每只手柄至少五颗共视灯。允许两只灯环在相差不超过 100 ms 的画面里分别被识别，每次观测只能配对一次。至少 30 对有效数据且覆盖 3.5 秒以上，检查稳定性、左右次序和高度差后才允许预览。佩戴和正常应用继续使用原有朝向限制。
+
+复核静置录像时，可在下方双手柄回放命令的 APK 参数之后追加 `--plane`，并将输入换成平放采样。标准错误输出会报告双手同时识别的帧数和相对原始位置的平放高度变化。录像缺少定位器加速度，回放不能导出完整的调平参数。
+
+### 手动高度微调
+
+进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit → 手动高度微调**。先让两只手柄水平前指，观察虚拟握把和手掌的高度差。虚拟握把偏高时点「下调 1」，每次下移 1 厘米，偏低时点「上调 1」。另有 5 厘米步进，范围为上下各 20 厘米。「归零」恢复默认值 0。设置会自动保存，按摇杆回正不会清除高度校准。
 
 此项修正同时作用于 Parallax 双手柄光学定位和 3DoF 模拟位置。它在光学与估算位置混合后沿跟踪空间的竖直轴移动两个握把和射线起点，保留原指向角度、头显高度和跟踪标志。它适合两手稳定偏高或偏低。若转腕时高度差明显改变，仍需检查灯环原点与实际握点的相对位置。原厂 SDK 模式不使用此项设置。
 
@@ -19,7 +53,7 @@
 
 ## 双手柄光学定位实验
 
-进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit**。如有定位服务正在运行，请先退出 VR 应用，点击「停止 OpenXR 定位」。佩戴眼镜，面向光照充足、有丰富细节的静态背景，先放低双手，点击第一项「启用 Parallax 双手柄光学定位（实验）」。待背景参考就绪后，把两只手柄水平放在眼前约 35 厘米处，灯环相距约 15 厘米。居中、避免互相遮挡。套件页分别显示两只手在两路相机中匹配的灯数，例如「右手 光学 3/8 灯」表示第一路匹配 3 颗，第二路匹配 8 颗。下方累计帧数按图像匹配统计。进入应用后按住摇杆约 1 秒回正，用扳机点击。
+进入 **Parallax XR → 设置 → 扩展功能 → Huawei 6DoF Kit**。如有定位服务正在运行，请先退出 VR 应用，点击「停止 OpenXR 定位」。佩戴眼镜，面向光照充足、有丰富细节的静态背景，先放低双手，点击「空间模式 · 头显与双手柄 6DoF」。待背景参考就绪后，把两只手柄水平放在眼前约 35 厘米处，灯环相距约 15 厘米。居中、避免互相遮挡。套件页分别显示两只手在两路相机中匹配的灯数，例如「右手 光学 3/8 灯」表示第一路匹配 3 颗，第二路匹配 8 颗。下方累计帧数按图像匹配统计。进入应用后按住摇杆约 1 秒回正，用扳机点击。
 
 - 套件页的「光学」表示灯环相对摄像头的位置来自双目观测。「估算」表示缺少近期可靠观测。房间定位还需要头显的背景参考有效，丢失时可面向原方向尝试恢复。
 - 检测工具中「空间跟踪」表示 OpenXR 同时给出有效位置和跟踪标志。「无房间定位」包括相机仍可见灯环但头显丢失位置的情况。OpenXR 输出文件中标志 15 表示位置与方向均在跟踪，7 表示只有方向在跟踪。
@@ -27,7 +61,7 @@
 
 [光学匹配](app/src/main/java/org/freedesktop/monado/openxr_runtime/StereoHands.java) 使用原厂安装包内的 LED 几何和定位器出厂相机标定，提取短曝光亮点、反投影、三角化，以刚性三角形拟合灯环。首次识别每只手柄时至少需要 5 颗两眼共有的灯，通过佩戴朝向和重投影误差筛选。两手不能共用亮点。严格匹配后用全部已确认的双目灯点做一次位姿优化，只接受误差降低且位移、角度受限的结果。继续搜索仍用原始三角形姿态，避免改变下一帧的匹配范围。若一侧灯环被遮挡，可用 220 ms 以内的上次匹配辅助搜索。连续匹配仍要求当前两路画面各有至少 2 个观测点，其中至少一路有 6 个，至少 1 颗灯由两路共同观测。按两路视线重新拟合灯环并检查误差、位移和旋转变化。只有一颗共视灯时，重投影均方根误差上限从 2.1 收紧至 1.75 等效像素。重复或倒序帧不更新位置。此次朝向限制针对正常佩戴，早期桌面摆位不适用。
 
-[实时处理](app/src/main/java/org/freedesktop/monado/openxr_runtime/OpticalHands.java) 使用独立线程，保留最新待处理帧。首次定位时，至少 7 颗共视灯且均方根误差不超过 1.2 等效像素即可使用首帧。距上次发布不超过 220 ms、位置相差不足 4 cm 时，至少 5 颗共视灯且误差不超过 1.5 等效像素也能立即恢复。其余情况要求连续两次观测符合时间和位移限制。小幅移动按采样间隔做指数平滑，偏离滤波位置 12 mm 及以上时直接跟随当前观测。驱动以相机曝光时刻的头显位姿转换到应用空间。超过 130 ms 未更新或头显位置跟踪失效时清除手柄位置跟踪标志，从最后一次光学观测起，显示位置保留至 180 ms，再按平滑曲线过渡至估算位置，360 ms 时完成。额外 50 ms 只影响显示，跟踪标志仍在 130 ms 后撤销。光学模式构建头显参考时忽略距相机 65 cm 以内的特征，避免手柄成为环境参考。
+[实时处理](app/src/main/java/org/freedesktop/monado/openxr_runtime/OpticalHands.java) 使用独立线程，保留最新待处理帧。首次定位时，至少 7 颗共视灯且均方根误差不超过 1.2 等效像素即可使用首帧。距上次发布不超过 220 ms、位置相差不足 4 cm 时，至少 5 颗共视灯且误差不超过 1.5 等效像素也能立即恢复。其余情况要求连续两次观测符合时间和位移限制。小幅移动按采样间隔平滑，方向连续的移动会加快跟随，单帧突变限制首次位移。驱动以相机曝光时刻的头显位姿转换到应用空间。超过 130 ms 未更新、空间模式的头显位置失跟或观影模式的眼镜方向失跟时清除手柄位置跟踪标志，从最后一次光学观测起，显示位置保留至 180 ms，再按平滑曲线过渡至估算位置，360 ms 时完成。已进入回退时，重获光学定位后用 180 ms 从上次显示位置过渡回来。额外 50 ms 只影响显示，跟踪标志仍在 130 ms 后撤销。空间模式构建头显参考时忽略距相机 65 cm 以内的特征，避免手柄成为环境参考。
 
 ### Y700 佩戴对照测试
 
@@ -88,6 +122,41 @@ java -cp "$out/head-tests" org.freedesktop.monado.openxr_runtime.HeadReplay "$ou
 python tools/inspect_still.py "$out/y700-optical-stability.csv" "$out/y700-still-final.csv"
 ```
 
+### 静止微抖与重新定位
+
+头显与握点的短时失跟需要单独检查。此前只看连续跟踪的相邻查询会漏掉这些跳动。[inspect_still.py](tools/inspect_still.py) 现在分别报告连续跟踪、失跟和恢复时的位置步长。手柄位置以头显为参考。手柄相对头显突然跳动，可能是头显先切换方向、下一帧手柄才更新到同一坐标系。
+
+光学模式用可靠背景帧的旋转误差估计陀螺仪的持续零偏。头显恢复时保留上次显示位置，限制未经第二张图像确认的突变，按时间放宽速度上限。原生驱动用眼镜 IMU 对齐失跟前后的方向。滤波历史不会延长追踪有效期。双手握点按位移和方向连续性调节平滑力度，手柄指向只对低速微动做额外平滑。快速转腕、摇杆回正和位置跟踪标志保留原逻辑。
+
+在下方双手回放命令的 javac 参数中追加 `"$src/HandPointer.java" tools/StationaryPoseTest.java tools/HandPointerTest.java`，再运行以下检查。
+
+```powershell
+java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.StationaryPoseTest
+java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.HandPointerTest
+```
+
+同一模拟输入下，新旧版本的头显静止横向均方根分别为 0.363 和 0.693 mm，手柄在 30 Hz 下为 0.288 和 0.519 mm。以 24 cm/s 横移时，头显相对当前相机输入的最大滞后从 16.34 降到 14.35 mm，手柄从 3.63 增加到 4.88 mm。这些数字只反映滤波器响应，未测量实际显示延迟。
+
+[Y700 第一轮佩戴记录](app/build/monado-preview/y700-jitter-b.csv) 中，首次从备用方向切换到光学定位时方向跳变 11.15°。随后两次恢复又有 4.34° 和 3.13° 的变化。[加入角度补偿后的复测](app/build/monado-preview/y700-jitter-c.csv) 中，头显连续 1,209 次位置跟踪有效。最初 2 秒较静止的 162 次查询中，头显和左右握点的相邻位置步长 P95 分别为 0.12、0.38、0.54 mm。其余时段有明显转动，手柄在第 8 至 11 秒附近失跟，重获时左右手柄一步跳动 252 和 194 mm。
+
+后续版本在握点从估算位置回到光学位置时增加 180 ms 平滑过渡。连续光学更新不重新启动过渡。Y700 独立运行驱动过渡代码，模拟失跟 2.8 秒后握点相差 252.12 mm，80 Hz 查询下最大单步为 26.18 mm。位置追踪标志仍遵循观测时效，过渡期间的显示位置会暂时偏离观测位置。
+
+[最终版静止佩戴记录](app/build/monado-preview/y700-jitter-d.csv) 共 14.997 秒。头显位置跟踪 1,195/1,195，双手同时跟踪 1,186/1,195（99.2%）。连续跟踪的相邻查询中，头显位置变化 P95 为 0.15 mm，角度变化 P95 为 0.052°，左右握点相对头显的位置变化 P95 为 0.46 和 0.54 mm。两手各有 4 次短暂失跟，恢复时相邻查询最大步长分别为 0.94 和 0.83 mm。该轮未覆盖长时间遮挡，未测 Wolvic 内显示延迟。各轮姿势和背景不同，不能直接据此计算佩戴改善百分比。
+
+### 画面水平和左右移动
+
+开启空间模式时面向有细节的静止背景，自然坐正，保持片刻。建立定位后，程序用约 0.45 秒稳定的定位器加速度锁定房间竖直方向，使左右转头绕重力方向旋转。锁定后不会持续拉平真实的歪头动作。已有的手柄平面校准用于确定定位器安装角。未保存安装角时，用初始朝向估计俯仰角。应用地面校准后优先使用地面参考。
+
+如果正视前方仍有固定偏斜，进入 **Huawei 6DoF Kit → 画面水平微调**。哪一侧低就抬高哪一侧，每次 0.25°，范围 ±5°，自动保存。「微调归零」保留自动调平和手柄校准。
+
+运行时以 180 Hz 采样陀螺仪预测，分散视觉角度修正。按相机帧间隔插值平移，连续同向移动时减少平滑。原生驱动对显示时刻最多预测 25 ms，历史查询保留曝光时刻的位姿。转头时适当减少相机坐标中的握点平滑，改在房间坐标中过滤短时小跳动。
+
+把 `tools/HeadMotionTest.java` 加入上述静止测试的 javac 参数，执行 `java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.HeadMotionTest`。覆盖匀速横移、左右转头、自动调平、手动微调，以及有无手柄校准时的握点高度。
+
+Y700 上的 [V5 转头记录](app/build/monado-preview/y700-jitter-v5-turn2.csv) 中，头显跟踪 1,207/1,207，双手同时跟踪 1,111/1,207（92.0%）。[V5 横移记录](app/build/monado-preview/y700-jitter-v5-slide.csv) 中头显跟踪 1,210/1,210，双手同时跟踪 1,204/1,210（99.5%）。横移记录中也有转头。转头时仍记录到横滚角变化，无法单凭 OpenXR 数据区分实际歪头和估计误差。手柄离开视场或遮挡时间较长时仍会过渡到估算位置。两次查询的步长包括真实动作，不能当成纯抖动。
+
+如果套件页一直没有背景点、双手同时显示「估算」，请先确认两个镜头之间的前方没有近处遮挡。两路相机都能看到画面，也可能没有足够的共同背景来建立空间定位。
+
 ### 双手回放验证
 
 [StereoHandsRangeTest](tools/StereoHandsRangeTest.java) 用实测相机标定和原厂灯环模型生成 29～64 厘米的往返轨迹。每只手独立测试 101 帧，中间 60 帧限制一路相机只能看到 4 颗灯。测试还覆盖单侧画面缺失、全黑画面、时间戳异常、遮挡后深度突变、历史匹配过期及重新识别。合成图像的误差不能代表实机精度。
@@ -102,8 +171,9 @@ Y700 佩戴样本 app/build/hands/dual/kit-hands-optical.pxc.z 共 154 对短曝
 $src = 'app/src/main/java/org/freedesktop/monado/openxr_runtime'
 $out = 'app/build/monado-preview'
 $sample = 'app/build/hands/dual/kit-hands-optical.pxc.z'
-javac --release 17 -encoding UTF-8 -d "$out/hand-tests" "$src/StereoHands.java" "$src/Cv10KitCalibration.java" "$src/Cv10KitReport.java" "$src/GyroPose.java" "$src/OpticalHands.java" tools/OpticalHandsTest.java tools/StereoHandsReplay.java tools/StereoHandsTest.java tools/StereoHandsRangeTest.java
+javac --release 17 -encoding UTF-8 -d "$out/hand-tests" "$src/StereoHands.java" "$src/Cv10KitCalibration.java" "$src/Cv10KitReport.java" "$src/GyroPose.java" "$src/OpticalHands.java" "$src/PlaneCalibration.java" "$src/ParallaxRuntimePose.java" tools/PlaneCalibrationTest.java tools/OpticalHandsTest.java tools/StereoHandsReplay.java tools/StereoHandsTest.java tools/StereoHandsRangeTest.java
 java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.OpticalHandsTest
+java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.PlaneCalibrationTest
 java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.StereoHandsReplay $sample "$out/Parallax-Monado-preview.apk" > "$out/dual-replay.csv"
 java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.StereoHandsTest $sample "$out/Parallax-Monado-preview.apk"
 java -cp "$out/hand-tests" org.freedesktop.monado.openxr_runtime.StereoHandsRangeTest $sample "$out/Parallax-Monado-preview.apk"
@@ -187,6 +257,16 @@ Parallax 的「采样原厂双手柄」在同一次采集中保存左右手柄�
 首段实机样本有 1,985 条左手和 1,995 条右手报告，均包含可变的摇杆坐标、按键和 IMU。两只手柄的 EEPROM 中 16 个 LED 坐标全部为零，IMU 外参有效。预览的标定编码保留原厂左右 LED 几何，并应用实机 IMU 外参。离线回放在同一只相机内匹配到了最多 8 个 LED，可得到相对相机的候选三维位置与方向。相似的左右模型都可能拟合同一组亮点，CSV 中的 `model` 表示尝试的模型。
 
 居中采样包含 195 对短曝光画面。两只手柄的扳机都报告了 `0/25/50/75/100` 五档值，左握把也达到 100，右握把这一段只报告接触变化。使用 `--stereo` 时，工具使用反投影与双目外参生成米制三角形，只保留在两路都能匹配同一批 LED 的位姿。离线回放在 136 对画面中找到候选位姿，最多有 8 颗 LED 在两颗相机中同时匹配。结果位于 `app/build/hands/centered/stereo-poses-full.csv`。
+
+### OpenXR 手柄兼容与华为原厂模型
+
+原厂 6DoF 套件按应用提供的绑定自动选择手柄配置。默认顺序为华为 6DoF、Oculus Touch、Khronos Generic Controller、Khronos Simple Controller。无需修改普通 OpenXR 应用。支持的操作取决于应用提供的绑定。握持、瞄准、扳机、握把、摇杆和按键由运行时映射，手柄外观和射线由应用绘制，网页也可绘制自己的模型。Grip Surface 暂按握持姿态近似。未实现震动。
+
+- [华为 6DoF 交互配置](patches/monado-cv10-kit-profile.patch) 单独注册 `/interaction_profiles/huawei/6dof_controller`，与华为单手柄路径分开。客户端需启用 `XR_HUAWEI_controller_interaction` 并提交对应绑定。
+- Y700 上的 CV10 版 Wolvic 1.11 对 CV10 选择单手柄映射，连接双手柄时两侧最终使用 Simple，显示通用模型。可直接使用原版浏览器。想看它内置的华为左右模型时，使用单独的 **WVR 6D** 兼容测试版。原版与测试版的浏览数据相互独立。测试版采用本地调试签名，仅供设备适配测试，不会随原版自动更新。
+- 运行 `python tools/build_wolvic_kit.py <原版Wolvic-1.11-aosp-release.apk>`，输出 `app/build/wolvic-kit/WVR-6D.apk`。构建脚本只支持已验证哈希的 CV10 版输入文件，使用独立包名 `dev.parallax.wvr1`，保留原版的模型资源，切换 CV10 的内置设备选项。仅安装此浏览器无法替代运行时的华为双手柄支持。
+
+在应用补丁后的源码树上运行 `python tools/check_kit_profile.py <Monado源码目录> --apk <预览APK>`，检查手柄绑定及打包结果。检测工具的 OpenXR 按钮点按测试 Touch，长按测试 Generic，结束时显示左右实际选中的交互配置。两者分别输出 `openxr-pose.csv` 和 `openxr-generic.csv`。
 
 [手柄输入补丁](patches/monado-cv10-hand-inputs.patch) 在原厂套装设备上增加扳机、握把和摇杆，支持应用选择 Touch 兼容绑定，并保留 Simple Controller 绑定。运行时根据定位器的 USB 枚举注册双手柄，让后续唤醒的按键数据可以进入已打开的 OpenXR 会话。Parallax 头显定位服务从同一个 HID 流采集输入，套件页面分别显示是否读到左右手柄数据。相机追踪质量下降时仍可继续读手柄输入。后续光学实验模式已接入实时双目位置。
 

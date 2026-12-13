@@ -62,6 +62,39 @@ public final class StereoHandsRangeTest {
         }
     }
 
+    private void testPlane() throws Exception {
+        var flat=new StereoHands(locator, config, true);
+        var frames=new OpticalHands.PlaneFrames();
+        var fit=new PlaneCalibration(0);
+        for (int i=1;i<=150;i++) {
+            long ns=i*STEP;
+            int side=i%2;
+            byte[][] eyes=new byte[2][W*H];
+            Vec center=new Vec(-.033,side==0 ? -.135 : .085,-.36);
+            // The normal is tilted away from the worn orientation. Alternate one
+            // illuminated controller at a time so same-frame matching cannot pass.
+            var orientation=Rotation.fromVector(.36, (side==0 ? 1 : -1)*.48, -.42);
+            for (int id:new int[]{1,2,4,5,6,7,8,9,10,13}) {
+                Vec led=center.plus(model[side][id].rotate(orientation));
+                for (int eye=0;eye<2;eye++) spot(eyes[eye],eye,led);
+            }
+            var pair=flat.detect(eyes[0], eyes[1], ns);
+            var f=side==0 ? pair.left() : pair.right();
+            if (f==null || (side==0 ? pair.right() : pair.left())!=null)
+                throw new AssertionError("resting identity "+side);
+            var p=f.center();
+            Vec grip=new Vec(p.y(),-p.x(),p.z());
+            frames.accept(ns,side==0 ? grip:null,side==1 ? grip:null);
+            var observation=frames.read(ns);
+            if (observation!=null) fit.add(observation.ns(),observation.left(),observation.right(),new Vec(0,9.81,0),0);
+        }
+        var result=fit.finish(PlaneCalibration.CV10);
+        System.out.printf("Resting: %d unique pairs, L/R %.1f/%.1f mm%n",fit.count(),
+                result.left()*1000,result.right()*1000);
+        if (fit.count()!=75 || Math.abs(result.left()+.030)>.005 || Math.abs(result.right()+.030)>.005)
+            throw new AssertionError("resting height");
+    }
+
     private void test(int side) throws Exception {
         var tracker = new StereoHands(locator, config);
         var cold = new StereoHands(locator, config);
@@ -126,6 +159,7 @@ public final class StereoHandsRangeTest {
             byte[] locator = in.readNBytes(in.readInt());
             byte[] template = apk.getInputStream(apk.getEntry("assets/cv10-kit-sdk/hand-config.bin")).readAllBytes();
             var test = new StereoHandsRangeTest(locator,template);
+            test.testPlane();
             test.test(0);
             test.test(1);
             test.checkRejection(0);

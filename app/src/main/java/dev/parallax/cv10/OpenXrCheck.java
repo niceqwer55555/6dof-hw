@@ -20,5 +20,5 @@ final class OpenXrCheck {
                       int rightActive, float rightTrigger, float rightGrip, float rightX, float rightY);
     }
 
-    static native String[] collect(Activity activity, int seconds, Inputs inputs);
+    static native String[] collect(Activity activity, int seconds, boolean generic, Inputs inputs);
 }

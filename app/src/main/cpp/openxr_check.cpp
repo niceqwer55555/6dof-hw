@@ -82,7 +82,7 @@ struct HandActions {
         return action;
     }
 
-    XrResult attach(Session& state) {
+    XrResult attach(Session& state, bool generic) {
         XrActionSetCreateInfo request{XR_TYPE_ACTION_SET_CREATE_INFO};
         std::strcpy(request.actionSetName, "cv10_hands");
         std::strcpy(request.localizedActionSetName, "CV10 hands");
@@ -106,7 +106,8 @@ struct HandActions {
             {stick, path(state.instance, "/user/hand/right/input/thumbstick")},
         };
         XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-        suggested.interactionProfile = path(state.instance, "/interaction_profiles/oculus/touch_controller");
+        suggested.interactionProfile = path(state.instance, generic ? "/interaction_profiles/khr/generic_controller"
+                                                                  : "/interaction_profiles/oculus/touch_controller");
         suggested.countSuggestedBindings = static_cast<uint32_t>(std::size(bindings));
         suggested.suggestedBindings = bindings;
         const XrResult result = xrSuggestInteractionProfileBindings(state.instance, &suggested);
@@ -171,7 +172,7 @@ struct HandActions {
     }
 };
 
-std::vector<std::string> run(JNIEnv* env, jobject context, int seconds, jobject inputs) {
+std::vector<std::string> run(JNIEnv* env, jobject context, int seconds, bool generic, jobject inputs) {
     const jclass inputClass = env->GetObjectClass(inputs);
     const jmethodID onSample = env->GetMethodID(inputClass, "onSample", "(IFFFFIFFFF)V");
     env->DeleteLocalRef(inputClass);
@@ -184,8 +185,9 @@ std::vector<std::string> run(JNIEnv* env, jobject context, int seconds, jobject 
     auto initialize = resolve<PFN_xrInitializeLoaderKHR>(XR_NULL_HANDLE, "xrInitializeLoaderKHR");
     check(initialize(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&init)), "xrInitializeLoaderKHR");
 
-    constexpr const char* requested[] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
+    std::vector<const char*> requested = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
         XR_MND_HEADLESS_EXTENSION_NAME, XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME};
+    if (generic) requested.push_back("XR_KHR_generic_controller");
     uint32_t count = 0;
     check(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr), "Enumerate OpenXR extensions");
     std::vector<XrExtensionProperties> extensions(count, {XR_TYPE_EXTENSION_PROPERTIES});
@@ -207,7 +209,7 @@ std::vector<std::string> run(JNIEnv* env, jobject context, int seconds, jobject 
     std::strcpy(create.applicationInfo.applicationName, "Parallax OpenXR pose check");
     create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
     create.enabledExtensionCount = static_cast<uint32_t>(std::size(requested));
-    create.enabledExtensionNames = requested;
+    create.enabledExtensionNames = requested.data();
     check(xrCreateInstance(&create, &state.instance), "xrCreateInstance");
     XrInstanceProperties properties{XR_TYPE_INSTANCE_PROPERTIES};
     check(xrGetInstanceProperties(state.instance, &properties), "xrGetInstanceProperties");
@@ -222,7 +224,7 @@ std::vector<std::string> run(JNIEnv* env, jobject context, int seconds, jobject 
     sessionInfo.systemId = systemId;
     check(xrCreateSession(state.instance, &sessionInfo, &state.session), "xrCreateSession (headless)");
     HandActions handActions;
-    const XrResult handBindings = handActions.attach(state);
+    const XrResult handBindings = handActions.attach(state, generic);
 
     XrReferenceSpaceCreateInfo reference{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     reference.poseInReferenceSpace.orientation.w = 1;
@@ -311,16 +313,30 @@ std::vector<std::string> run(JNIEnv* env, jobject context, int seconds, jobject 
     if (XR_SUCCEEDED(handBindings)) {
         summary << "\nActive controller input samples: L " << handReports[0] << " · R " << handReports[1];
     }
+    if (XR_FAILED(handBindings)) {
+        summary << "\nBinding error " << handBindings;
+    } else {
+        for (auto side : handActions.sides) {
+            XrInteractionProfileState profile{XR_TYPE_INTERACTION_PROFILE_STATE};
+            char name[XR_MAX_PATH_LENGTH]{};
+            uint32_t length{};
+            if (XR_SUCCEEDED(xrGetCurrentInteractionProfile(state.session, side, &profile)) &&
+                profile.interactionProfile != XR_NULL_PATH &&
+                XR_SUCCEEDED(xrPathToString(state.instance, profile.interactionProfile, sizeof(name), &length, name))) {
+                summary << "\n" << name;
+            }
+        }
+    }
     return {summary.str(), csv.str()};
 }
 
 } // namespace
 
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_dev_parallax_cv10_OpenXrCheck_collect(JNIEnv* env, jclass, jobject activity, jint seconds, jobject inputs) {
+Java_dev_parallax_cv10_OpenXrCheck_collect(JNIEnv* env, jclass, jobject activity, jint seconds, jboolean generic, jobject inputs) {
     std::vector<std::string> values;
     try {
-        values = run(env, activity, seconds, inputs);
+        values = run(env, activity, seconds, generic, inputs);
     } catch (const std::exception& err) {
         values = {err.what(), ""};
     }

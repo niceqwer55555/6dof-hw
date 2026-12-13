@@ -30,7 +30,8 @@ def main():
     project = Path(__file__).resolve().parent.parent
     if git(checkout, "rev-parse", "HEAD").stdout.strip() != REVISION:
         parser.error(f"expected Monado commit {REVISION}")
-    for name in ("monado-parallax-runtime.patch", "monado-cv10-hand-inputs.patch", "monado-cv10-head-fallback.patch"):
+    for name in ("monado-parallax-runtime.patch", "monado-cv10-hand-inputs.patch",
+                 "monado-cv10-kit-profile.patch", "monado-cv10-head-fallback.patch"):
         patch = project / "patches" / name
         if git(checkout, "apply", "--reverse", "--check", str(patch), check=False).returncode:
             forward = git(checkout, "apply", "--check", str(patch), check=False)

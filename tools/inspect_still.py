@@ -1,4 +1,4 @@
-"""Stationary OpenXR noise, reported only for continuously tracked poll pairs."""
+"""OpenXR stationary noise during tracking, plus separate loss/recovery steps."""
 import argparse
 from math import dist, sqrt, acos, degrees
 from statistics import mean, median
@@ -17,6 +17,14 @@ def measure(path):
     for side in ("head", "left", "right"):
         valid = [tracked(r,"flags") and (side=="head" or tracked(r,side+"_grip_flags")) for r in rows]
         points = [tuple(float(r[k+"_m"]) for k in "xyz") if side=="head" else grip(r,side) for r in rows]
+        def usable(r):
+            # A fallback position is valid even when it is no longer tracked.
+            return int(r["flags"]) & 3 == 3 and (side=="head" or int(r[side+"_grip_flags"]) & 3 == 3)
+        for state, name in ((False,"loss"),(True,"recovery")):
+            changes = [1000*dist(points[i-1],points[i]) for i in range(1,len(points))
+                       if valid[i]==state and valid[i-1]!=state and usable(rows[i-1]) and usable(rows[i])]
+            if changes:
+                print(f"{side} {name} {len(changes)} steps, max {max(changes):.2f} mm")
         p = [v for v,ok in zip(points,valid) if ok]
         if len(p)<2:
             print(side,"not enough tracked polls")
@@ -47,10 +55,15 @@ def measure(path):
         q = tuple(float(r['q'+k]) for k in 'xyzw')
         norm = sqrt(sum(x*x for x in q))
         return tuple(x/norm for x in q)
-    angles=[degrees(2*acos(min(1,abs(sum(x*y for x,y in zip(unit(a),unit(b)))))))
-            for a,b in zip(rows,rows[1:]) if tracked(a,"flags") and tracked(b,"flags")]
+    def angular_step(a,b):
+        return degrees(2*acos(min(1,abs(sum(x*y for x,y in zip(unit(a),unit(b)))))))
+    angles=[angular_step(a,b) for a,b in zip(rows,rows[1:]) if tracked(a,"flags") and tracked(b,"flags")]
     if angles:
         print(f"head angular step P95 {p95(angles):.4f} max {max(angles):.4f} deg")
+    recovered=[angular_step(a,b) for a,b in zip(rows,rows[1:])
+               if int(a["flags"]) & 1 and not tracked(a,"flags") and tracked(b,"flags")]
+    if recovered:
+        print(f"head recovery angular step max {max(recovered):.4f} deg")
 
 
 if __name__=="__main__":
