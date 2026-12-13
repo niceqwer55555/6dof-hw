@@ -1,0 +1,440 @@
+diff --git a/src/xrt/drivers/android/android_prober.c b/src/xrt/drivers/android/android_prober.c
+--- a/src/xrt/drivers/android/android_prober.c
++++ b/src/xrt/drivers/android/android_prober.c
+@@ -76,10 +76,10 @@
+ 	int count = 1;
+     struct xrt_device *pad = cv10_gamepad_create(out_xdevs[0]);
+     if (pad) out_xdevs[count++] = pad;
+-    if (out_xdevs[0]->supported.position_tracking && cv10_kit_mode("handsRequested")) {
+-		struct xrt_tracking_origin *origin = out_xdevs[0]->tracking_origin;
+-		struct xrt_device *left = cv10_kit_controller_create(origin, false);
+-		struct xrt_device *right = cv10_kit_controller_create(origin, true);
++    // Register both slots even when the connected kit's controllers are asleep.
++    if (cv10_kit_connected()) {
++		struct xrt_device *left = cv10_kit_controller_create(out_xdevs[0], false);
++		struct xrt_device *right = cv10_kit_controller_create(out_xdevs[0], true);
+ 		if (left) out_xdevs[count++] = left;
+ 		if (right) out_xdevs[count++] = right;
+ 		return count;
+diff --git a/src/xrt/drivers/android/cv10_controller.c b/src/xrt/drivers/android/cv10_controller.c
+--- a/src/xrt/drivers/android/cv10_controller.c
++++ b/src/xrt/drivers/android/cv10_controller.c
+@@ -61,6 +61,21 @@
+ 	CV10_PHONE_ALVR_GRIP,
+ 	CV10_PHONE_INPUT_COUNT,
+ };
++
++enum cv10_kit_input
++{
++	CV10_KIT_TRIGGER = CV10_PAD_CLICK,
++	CV10_KIT_TRIGGER_CONTACT,
++	CV10_KIT_SQUEEZE,
++	CV10_KIT_STICK,
++	CV10_KIT_STICK_CLICK,
++	CV10_KIT_TOUCH_MENU,
++	CV10_KIT_TOUCH_SYSTEM,
++	CV10_KIT_PRIMARY,
++	CV10_KIT_INPUT_COUNT,
++};
++
++#define CV10_KIT_REPORT_FLOATS 20
+ 
+ // Touch grip and aim are routed to the existing native pose inputs by the binding resolver.
+ static const enum xrt_input_name touch_inputs[] = {
+@@ -110,6 +125,15 @@
+ 	bool select;
+ 	bool menu;
+ 	bool orientation_valid;
++	bool kit_pointer;
++	float kit_height_m;
++	bool capture_heading;
++	struct xrt_quat pointer_heading;
++	int64_t ring_local_ns;
++	struct xrt_vec3 ring_local;
++	int64_t ring_ns;
++	struct xrt_vec3 ring_position;
++	bool ring_world_tracked;
+ 	bool phone;
+ 	bool phone_aims_from_top_edge;
+ 	int battery_percent;
+@@ -157,6 +181,7 @@
+ 	m_relation_history_clear(d->history);
+ 	if (d->phone_grip_history) m_relation_history_clear(d->phone_grip_history);
+ 	d->pose_ns = 0;
++	d->ring_local_ns = d->ring_ns = 0;
+ 	d->arm = (struct cv10_arm_model){0};
+ 	d->cf20_pose = (struct cv10_cf20_pose_filter){0};
+ 	cv10_cf20_pose_cache_clear(&d->grip_cache);
+@@ -213,6 +238,25 @@
+ 	if (!input->active || input->value.vec1.x != value) input->timestamp = ns;
+ 	input->active = true;
+ 	input->value.vec1.x = value;
++}
++
++static void
++update_kit_inputs(struct cv10_controller *d, const float *values, int64_t ns)
++{
++	struct xrt_input *samples = d->samples;
++	set_scalar_input(&samples[CV10_KIT_TRIGGER], values[10], ns);
++	cv10_set_button(&samples[CV10_KIT_TRIGGER_CONTACT], values[10] > 0, ns);
++	set_scalar_input(&samples[CV10_KIT_SQUEEZE], values[11], ns);
++	struct xrt_input *stick = &samples[CV10_KIT_STICK];
++	if (!stick->active || stick->value.vec2.x != values[12] || stick->value.vec2.y != values[13]) {
++		stick->timestamp = ns;
++	}
++	stick->value.vec2 = (struct xrt_vec2){values[12], values[13]};
++	stick->active = true;
++	cv10_set_button(&samples[CV10_KIT_STICK_CLICK], values[14] != 0, ns);
++	cv10_set_button(&samples[CV10_KIT_TOUCH_MENU], values[6] != 0, ns);
++	cv10_set_button(&samples[CV10_KIT_TOUCH_SYSTEM], values[15] != 0, ns);
++	cv10_set_button(&samples[CV10_KIT_PRIMARY], values[16] != 0, ns);
+ }
+ 
+ static void
+@@ -367,7 +411,9 @@
+ 		const bool phone = d->phone;
+ 		// Touch and button events can arrive between two orientation callbacks.
+ 		const int64_t input_ns = phone ? os_monotonic_get_ns() : timestamp;
+-		if (!d->kit) {
++		if (d->kit) {
++			update_kit_inputs(d, values, input_ns);
++		} else {
+ 			if (phone && !d->buttons_only) {
+ 				update_phone_inputs(d, values, input_ns);
+ 				d->secondary_requested = values[22] != 0;
+@@ -380,14 +426,19 @@
+ 		const float yaw = (!d->kit && !phone) ? values[8] : 0.0f;
+ 		const bool fixed_position = !d->kit && !phone && values[9] != 0;
+ 		const uint16_t link_epoch = (!d->kit && !phone) ? (uint16_t)values[13] : 0;
+-		const uint16_t home_epoch = !d->kit ? (uint16_t)values[14] : 0;
++		// Kit field 4: 0 unavailable, 1 optical pose, 2 IMU with an estimated wrist.
++		const bool pointer = d->kit && values[4] == 2;
++		// In pointer reports slot 8 carries the signed world-up correction, in metres.
++		d->kit_height_m = pointer && isfinite(values[8]) && fabsf(values[8]) <= 0.20f ? values[8] : 0.0f;
++		const uint16_t home_epoch = pointer ? (uint16_t)values[7] : !d->kit ? (uint16_t)values[14] : 0;
+ 		const bool moved_origin = fixed_position &&
+ 		    (d->fixed_origin.x != values[10] || d->fixed_origin.y != values[11] || d->fixed_origin.z != values[12]);
+-		const bool reset_pose = d->cf20_yaw != yaw || d->fixed_position != fixed_position || moved_origin ||
++		const bool reset_pose = d->kit_pointer != pointer || d->cf20_yaw != yaw || d->fixed_position != fixed_position || moved_origin ||
+ 		                        d->link_epoch != link_epoch || d->home_epoch != home_epoch;
+ 		if (reset_pose) {
+ 			clear_pose_history_locked(d);
+ 			d->report_ns = 0;
++			d->kit_pointer = pointer;
+ 			d->fixed_position = fixed_position;
+ 			d->cf20_yaw = yaw;
+ 			d->link_epoch = link_epoch;
+@@ -427,7 +478,10 @@
+ 			relation.relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+ 			                          XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
+ 			                          XRT_SPACE_RELATION_POSITION_VALID_BIT;
+-			if (d->kit) {
++			if (pointer) {
++				if (d->pose_ns == 0) d->capture_heading = true;
++				relation.relation_flags &= ~XRT_SPACE_RELATION_POSITION_VALID_BIT;
++			} else if (d->kit) {
+ 				relation.pose.position = (struct xrt_vec3){values[7], values[8], values[9]};
+ 				relation.relation_flags |= XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+ 			} else if (phone) {
+@@ -460,6 +514,35 @@
+ 	update_report_with_poses(d, timestamp, pose_ns, values, NULL, NULL, 0);
+ }
+ 
++// The poller can outlive the HMD during teardown. Only copy the local observation here.
++static void
++kit_ring_sample(struct cv10_controller *d, int64_t sample_ns, const float *values)
++{
++	if (!report_is_fresh(sample_ns)) return;
++	os_thread_helper_lock(&d->worker);
++	if (d->kit_pointer && sample_ns > d->ring_local_ns) {
++		d->ring_local = (struct xrt_vec3){values[17], values[18], values[19]};
++		d->ring_local_ns = sample_ns;
++	}
++	os_thread_helper_unlock(&d->worker);
++}
++
++// Called under the controller lock during an active pose query. Resolve once at exposure time.
++static void
++resolve_ring_locked(struct cv10_controller *d)
++{
++	int64_t ns = d->ring_local_ns;
++	if (ns <= d->ring_ns || !report_is_fresh(ns)) return;
++	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
++	if (xrt_device_get_tracked_pose(d->head, XRT_INPUT_GENERIC_HEAD_POSE, ns, &head) != XRT_SUCCESS ||
++	    !(head.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) ||
++	    !(head.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT)) return;
++	math_quat_rotate_vec3(&head.pose.orientation, &d->ring_local, &d->ring_position);
++	math_vec3_accum(&head.pose.position, &d->ring_position);
++	d->ring_world_tracked = (head.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0;
++	d->ring_ns = ns;
++}
++
+ static void
+ kit_controller_reports(struct cv10_controller *d, JNIEnv *env, jobject context)
+ {
+@@ -467,21 +550,26 @@
+ 	if (clear_exception(env) || !cls) return;
+ 	jmethodID read = (*env)->GetStaticMethodID(env, cls, "readHand", "(Z[F[J)J");
+ 	if (!read) return;
+-	jfloatArray buffer = (*env)->NewFloatArray(env, 10);
++	jfloatArray buffer = (*env)->NewFloatArray(env, CV10_KIT_REPORT_FLOATS);
+ 	if (!buffer) return;
+-	jlongArray pose_time = (*env)->NewLongArray(env, 1);
++	jlongArray pose_time = (*env)->NewLongArray(env, 2);
++	int64_t last_ring = 0;
+ 	if (!pose_time) return;
+ 	while (os_thread_helper_is_running(&d->worker)) {
+ 		int64_t timestamp = (*env)->CallStaticLongMethod(env, cls, read, (jboolean)d->right, buffer, pose_time);
+ 		if (clear_exception(env)) break;
+ 		if (report_is_fresh(timestamp)) {
+-			float values[10];
+-			jlong pose_ns;
+-			(*env)->GetFloatArrayRegion(env, buffer, 0, 10, values);
++			float values[CV10_KIT_REPORT_FLOATS];
++			jlong times[2];
++			(*env)->GetFloatArrayRegion(env, buffer, 0, CV10_KIT_REPORT_FLOATS, values);
+ 			if (clear_exception(env)) break;
+-			(*env)->GetLongArrayRegion(env, pose_time, 0, 1, &pose_ns);
++			(*env)->GetLongArrayRegion(env, pose_time, 0, 2, times);
+ 			if (clear_exception(env)) break;
+-			update_report(d, timestamp, pose_ns, values);
++			update_report(d, timestamp, times[0], values);
++			if (times[1] > last_ring) {
++				kit_ring_sample(d, times[1], values);
++				last_ring = times[1];
++			}
+ 		} else {
+ 			update_report(d, 0, 0, NULL);
+ 		}
+@@ -633,14 +721,11 @@
+ 	xdev->inputs[CV10_AIM].timestamp = d->pose_ns;
+ 	xdev->inputs[CV10_MODEL].active = (d->kit || d->phone) ? tracked : fresh;
+ 	xdev->inputs[CV10_MODEL].timestamp = d->pose_ns;
+-	if (!d->kit) {
+-		const unsigned end = xdev->input_count;
+-		for (unsigned i = CV10_PAD_CLICK; i < end; ++i) {
+-			const struct xrt_input *value = &d->samples[i];
+-			xdev->inputs[i].active = fresh && value->active;
+-			xdev->inputs[i].timestamp = value->timestamp;
+-			xdev->inputs[i].value = value->value;
+-		}
++	for (unsigned i = CV10_PAD_CLICK; i < xdev->input_count; ++i) {
++		const struct xrt_input *value = &d->samples[i];
++		xdev->inputs[i].active = fresh && value->active;
++		xdev->inputs[i].timestamp = value->timestamp;
++		xdev->inputs[i].value = value->value;
+ 	}
+ 	if (d->phone) {
+ 		xdev->inputs[CV10_PHONE_ALVR_GRIP].active = tracked;
+@@ -648,6 +733,55 @@
+ 	}
+ 	os_thread_helper_unlock(&d->worker);
+ 	return XRT_SUCCESS;
++}
++
++// Keep IMU aiming independent of optical acquisition and loss.
++static void
++place_kit_pointer(struct cv10_controller *d, int64_t at_ns, struct xrt_space_relation *out)
++{
++	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
++	if (xrt_device_get_tracked_pose(d->head, XRT_INPUT_GENERIC_HEAD_POSE, at_ns, &head) != XRT_SUCCESS ||
++	    !(head.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT)) {
++		out->relation_flags = 0;
++		return;
++	}
++	const struct xrt_vec3 up = {0, 1, 0}, forward = {0, 0, -1};
++	struct xrt_vec3 gaze;
++	math_quat_rotate_vec3(&head.pose.orientation, &forward, &gaze);
++	if (d->capture_heading) {
++		math_quat_from_angle_vector(atan2f(-gaze.x, -gaze.z), &up, &d->pointer_heading);
++		d->capture_heading = false;
++	}
++	struct xrt_quat relative = out->pose.orientation;
++	math_quat_rotate(&d->pointer_heading, &relative, &out->pose.orientation);
++	const struct xrt_vec3 shoulder = {d->right ? 0.19f : -0.19f, -0.18f, -0.21f};
++	const struct xrt_vec3 reach = {0, 0, -0.24f};
++	struct xrt_vec3 wrist, arm;
++	math_quat_rotate_vec3(&d->pointer_heading, &shoulder, &wrist);
++	math_quat_rotate_vec3(&out->pose.orientation, &reach, &arm);
++	out->pose.position = head.pose.position;
++	math_vec3_accum(&wrist, &out->pose.position);
++	math_vec3_accum(&arm, &out->pose.position);
++	out->relation_flags = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
++	                      XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
++	                      (head.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT);
++	resolve_ring_locked(d);
++	// Tracking expires at 130 ms. Hold the last grip for 50 ms more before easing to the wrist.
++	const int64_t age = os_monotonic_get_ns() - d->ring_ns;
++	if (d->ring_ns && age >= 0 && age < 360 * U_TIME_1MS_IN_NS) {
++		const float t = fminf(1.0f, (360.0f - age * 1e-6f) / 180.0f);
++		const float blend = t * t * (3.0f - 2.0f * t);
++		struct xrt_vec3 *pos = &out->pose.position;
++		pos->x += blend * (d->ring_position.x - pos->x);
++		pos->y += blend * (d->ring_position.y - pos->y);
++		pos->z += blend * (d->ring_position.z - pos->z);
++		if (age <= 130 * U_TIME_1MS_IN_NS && d->ring_world_tracked &&
++		    (head.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT))
++			out->relation_flags |= XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
++	}
++	// Apply once, after optical/estimated blending and before deriving the aim origin.
++	// A controller-local or camera-local offset would change direction with pitch.
++	out->pose.position.y += d->kit_height_m;
+ }
+ 
+ static void
+@@ -687,6 +821,7 @@
+ 		out->pose.orientation.w = 1;
+ 		return;
+ 	}
++	if (d->kit_pointer) place_kit_pointer(d, at_ns, out);
+ 	pose->aim_orientation = out->pose.orientation;
+ 	pose->aim_angular_velocity = out->angular_velocity;
+ 	pose->aim_velocity_valid = (out->relation_flags & XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT) != 0;
+@@ -748,7 +883,7 @@
+ 		}
+ 		if (name == XRT_INPUT_SIMPLE_AIM_POSE) {
+ 			out->pose.orientation = pose.aim_orientation;
+-			if (!d->kit) {
++			if (!d->kit || d->kit_pointer) {
+ 				cv10_controller_aim_apply(out, &pose.grip.pose.orientation, d->phone, d->aim_pitch_degrees);
+ 			}
+ 		}
+@@ -780,10 +915,11 @@
+ }
+ 
+ static struct xrt_device *
+-controller_create(struct xrt_tracking_origin *origin, struct xrt_device *head, bool right, bool phone, bool buttons_only)
+-{
+-	const bool cf20 = head != NULL && !phone;
+-	unsigned input_count = head != NULL ? CV10_TOTAL_INPUT_COUNT : CV10_MODEL + 1;
++controller_create(bool kit, struct xrt_device *head, bool right, bool phone, bool buttons_only)
++{
++	struct xrt_tracking_origin *origin = head->tracking_origin;
++	const bool cf20 = !kit && !phone;
++	unsigned input_count = !kit ? CV10_TOTAL_INPUT_COUNT : CV10_KIT_INPUT_COUNT;
+ 	struct cv10_controller *d =
+ 	    U_DEVICE_ALLOCATE(struct cv10_controller, origin ? 0 : U_DEVICE_ALLOC_TRACKING_NONE, input_count, 0);
+ 	if (d == NULL) {
+@@ -792,17 +928,17 @@
+ 	d->head = head;
+ 	d->phone = phone;
+ 	d->buttons_only = buttons_only;
+-	d->kit = head == NULL;
++	d->kit = kit;
+ 	d->timing = !d->kit && !buttons_only && debug_get_log_option_cv10_hand_timing() <= U_LOGGING_DEBUG;
+ 	d->right = right;
+ 	struct xrt_device *xdev = &d->base;
+-	xdev->name = cf20 ? XRT_DEVICE_HUAWEI_CONTROLLER : phone ? XRT_DEVICE_CV10_PHONE : XRT_DEVICE_SIMPLE_CONTROLLER;
++	xdev->name = cf20 ? XRT_DEVICE_HUAWEI_CONTROLLER : phone ? XRT_DEVICE_CV10_PHONE : XRT_DEVICE_CV10_KIT;
+ 	xdev->device_type = right ? XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER : XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER;
+ 	xdev->supported.orientation_tracking = !buttons_only;
+ 	xdev->tracking_origin = origin;
+ 	if (d->kit) {
+ 		xdev->supported.position_tracking = true;
+-		snprintf(xdev->str, sizeof(xdev->str), "Huawei CV10 6DoF %s controller", right ? "right" : "left");
++		snprintf(xdev->str, sizeof(xdev->str), "Huawei CV10 optical kit %s controller", right ? "right" : "left");
+ 		snprintf(xdev->serial, sizeof(xdev->serial), "Huawei-CV10-Kit-%s", right ? "right" : "left");
+ 	} else {
+ 		snprintf(xdev->str, sizeof(xdev->str), "%s", cf20 ? "HUAWEI CF20" : buttons_only ? "CV10 Phone Other-Hand Buttons" : "CV10 Phone Controller");
+@@ -817,6 +953,14 @@
+ 	if (d->kit) {
+ 		xdev->inputs[CV10_MODEL].name =
+ 		    right ? XRT_INPUT_CV10_KIT_RIGHT_MODEL_POSE : XRT_INPUT_CV10_KIT_LEFT_MODEL_POSE;
++		xdev->inputs[CV10_KIT_TRIGGER].name = XRT_INPUT_TOUCH_TRIGGER_VALUE;
++		xdev->inputs[CV10_KIT_TRIGGER_CONTACT].name = XRT_INPUT_TOUCH_TRIGGER_TOUCH;
++		xdev->inputs[CV10_KIT_SQUEEZE].name = XRT_INPUT_TOUCH_SQUEEZE_VALUE;
++		xdev->inputs[CV10_KIT_STICK].name = XRT_INPUT_TOUCH_THUMBSTICK;
++		xdev->inputs[CV10_KIT_STICK_CLICK].name = XRT_INPUT_TOUCH_THUMBSTICK_CLICK;
++		xdev->inputs[CV10_KIT_TOUCH_MENU].name = XRT_INPUT_TOUCH_MENU_CLICK;
++		xdev->inputs[CV10_KIT_TOUCH_SYSTEM].name = XRT_INPUT_TOUCH_SYSTEM_CLICK;
++		xdev->inputs[CV10_KIT_PRIMARY].name = right ? XRT_INPUT_TOUCH_A_CLICK : XRT_INPUT_TOUCH_X_CLICK;
+ 	}
+ 	if (phone) {
+ 		xdev->inputs[CV10_MODEL].name = XRT_INPUT_CV10_PHONE_MODEL_POSE;
+@@ -956,18 +1100,18 @@
+ struct xrt_device *
+ cv10_controller_create(struct xrt_device *head, bool phone)
+ {
+-	return controller_create(head->tracking_origin, head, !phone, phone, false);
++	return controller_create(false, head, !phone, phone, false);
+ }
+ 
+ struct xrt_device *
+-cv10_kit_controller_create(struct xrt_tracking_origin *origin, bool right)
+-{
+-	return controller_create(origin, NULL, right, false, false);
++cv10_kit_controller_create(struct xrt_device *head, bool right)
++{
++	return controller_create(true, head, right, false, false);
+ }
+ 
+ 
+ struct xrt_device *
+ cv10_phone_buttons_create(struct xrt_device *head)
+ {
+-	return controller_create(head->tracking_origin, head, false, true, true);
+-}
++	return controller_create(false, head, false, true, true);
++}
+diff --git a/src/xrt/include/xrt/xrt_defines.h b/src/xrt/include/xrt/xrt_defines.h
+--- a/src/xrt/include/xrt/xrt_defines.h
++++ b/src/xrt/include/xrt/xrt_defines.h
+@@ -909,6 +909,7 @@
+ 
+ 	XRT_DEVICE_HUAWEI_CONTROLLER,
+ 	XRT_DEVICE_CV10_PHONE,
++	XRT_DEVICE_CV10_KIT,
+ };
+ 
+ /*!
+diff --git a/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_bindings.c b/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_bindings.c
+--- a/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_bindings.c
++++ b/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_bindings.c
+@@ -257,7 +257,8 @@
+ 
+ 	enum xrt_input_name target_name = source_input;
+ 	enum xrt_input_name target_dpad_activate = source_dpad_activate;
+-	if (dev->name == XRT_DEVICE_CV10_PHONE || dev->name == XRT_DEVICE_HUAWEI_CONTROLLER) {
++	if (dev->name == XRT_DEVICE_CV10_PHONE || dev->name == XRT_DEVICE_HUAWEI_CONTROLLER ||
++	    dev->name == XRT_DEVICE_CV10_KIT) {
+ 		if (source_input == XRT_INPUT_TOUCH_AIM_POSE) target_name = XRT_INPUT_SIMPLE_AIM_POSE;
+ 		if (source_input == XRT_INPUT_TOUCH_GRIP_POSE) target_name = XRT_INPUT_SIMPLE_GRIP_POSE;
+ 	}
+diff --git a/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_profiles.c b/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_profiles.c
+--- a/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_profiles.c
++++ b/src/xrt/state_trackers/oxr/actions/oxr_resolver_for_profiles.c
+@@ -182,7 +182,8 @@
+ 	U_ZERO(info);
+ 
+ 	const bool cv10_phone = dev->name == XRT_DEVICE_CV10_PHONE;
+-	const bool cv10 = cv10_phone || dev->name == XRT_DEVICE_HUAWEI_CONTROLLER;
++	const bool cv10_kit = dev->name == XRT_DEVICE_CV10_KIT;
++	const bool cv10 = cv10_phone || cv10_kit || dev->name == XRT_DEVICE_HUAWEI_CONTROLLER;
+ 
+ 	// We are overriding the device name with a different one.
+ 	if (override_device_name != XRT_DEVICE_INVALID && override_device_name != dev->name) {
+@@ -213,6 +214,12 @@
+ 		return;
+ 	}
+ 
++	// The kit can expose analog inputs through Touch when the application has supplied bindings.
++	if (cv10_kit && try_resolve_native_profile(slog, registry, suggested_profiles, XRT_DEVICE_TOUCH_CONTROLLER,
++	                                            subaction_path, info)) {
++		return;
++	}
++
+ 	// Prefer the CV10 controllers' native Simple poses and actions to compatibility rebindings.
+ 	if (cv10 &&
+ 	    try_resolve_native_profile(slog, registry, suggested_profiles, XRT_DEVICE_SIMPLE_CONTROLLER, subaction_path,
+diff --git a/src/xrt/drivers/android/cv10_controller.h b/src/xrt/drivers/android/cv10_controller.h
+--- a/src/xrt/drivers/android/cv10_controller.h
++++ b/src/xrt/drivers/android/cv10_controller.h
+@@ -16,7 +16,7 @@
+ cv10_install_controller_roles(struct xrt_system_devices *xsysd);
+ 
+ struct xrt_device *
+-cv10_kit_controller_create(struct xrt_tracking_origin *origin, bool right);
++cv10_kit_controller_create(struct xrt_device *head, bool right);
+ 
+ struct xrt_device *
+ cv10_gamepad_create(struct xrt_device *head);

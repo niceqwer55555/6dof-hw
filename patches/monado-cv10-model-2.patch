@@ -1,0 +1,42 @@
+--- a/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitCalibration.java
++++ b/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitCalibration.java
+@@ -62,6 +62,7 @@
+         final int id, width, height, rollingMode, distortionMode;
+         final float framesPerSecond, autofocusCode, pixelSigma;
+         final double readoutSeconds, exposureShiftSeconds, cameraToImuDelaySeconds;
++        final int undistortionMode;
+         final boolean needsUndistortion;
+         final double[] intrinsics, distortion, autofocusCompensation, tbc, tcm;
+ 
+@@ -75,7 +76,8 @@
+             exposureShiftSeconds = fields.getDouble();
+             cameraToImuDelaySeconds = fields.getDouble();
+             intrinsics = readDoubles(fields, 4);
+-            needsUndistortion = fields.get() != 0;
++            undistortionMode = unsigned(fields.get());
++            needsUndistortion = undistortionMode != 0;
+             distortionMode = unsigned(fields.get());
+             distortion = readDoubles(fields, 8);
+             autofocusCode = fields.getFloat();
+--- a/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitSlamParameters.java
++++ b/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitSlamParameters.java
+@@ -55,7 +55,8 @@
+ 
+     private static void putCamera(ByteBuffer parameters, int start, Cv10KitCalibration.CameraCalibration camera)
+             throws IOException {
+-        if (camera.distortionMode > 1 || quaternionNormSquared(camera.tbc) == 0) {
++        if (camera.distortionMode > 2 || camera.undistortionMode > 2
++                || quaternionNormSquared(camera.tbc) == 0) {
+             throw new IOException("Unsupported SLAM camera model");
+         }
+         parameters.putInt(start, camera.id);
+@@ -71,7 +72,8 @@
+             parameters.putDouble(start + 0x18 + i * 8, camera.autofocusCompensation[i]);
+             parameters.putDouble(start + 0x40 + i * 8, camera.intrinsics[i]);
+         }
+-        parameters.putInt(start + 0x60, camera.needsUndistortion ? 1 : 0);
++        // The CV10 model-2 calibration passes both enum values to the stock SLAM library.
++        parameters.putInt(start + 0x60, camera.undistortionMode);
+         parameters.putInt(start + 0x64, camera.distortionMode);
+         for (int i = 0; i < DISTORTION_ORDER.length; i++) {
+             parameters.putDouble(start + 0x68 + i * 8, camera.distortion[DISTORTION_ORDER[i]]);

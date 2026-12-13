@@ -1,0 +1,364 @@
+diff --git a/src/xrt/targets/openxr_android/build.gradle b/src/xrt/targets/openxr_android/build.gradle
+index 2839df2..f7404d6 100644
+--- a/src/xrt/targets/openxr_android/build.gradle
++++ b/src/xrt/targets/openxr_android/build.gradle
+@@ -171,7 +171,7 @@ if (project.hasProperty("sharedStl") && project.getProperty("sharedStl")) {
+     println "Using SHARED C++ standard library"
+ }
+ 
+-def cv10ApplicationId = 'org.cv10.monado'
++def cv10ApplicationId = 'dev.parallax.monado'
+ def cv10LauncherPreview = project.findProperty('cv10LauncherPreview') == 'true'
+ def cv10PocketXrLegacyPreview = project.findProperty('cv10PocketXrLegacyPreview') == 'true'
+ def cv10KitSdkAssets = project.findProperty('cv10KitSdkAssets')
+@@ -293,7 +293,7 @@ android {
+         flavor.externalNativeBuild.cmake.targets "openxr_monado", "monado-service", "cv10-spatial-launcher", "cv10-kit-slam"
+         flavor.buildConfigField "boolean", "inProcess", "false"
+         flavor.manifestPlaceholders += [cv10PocketXrEnabled: cv10PocketXrLegacyPreview.toString()]
+-        flavor.resValue "string", "app_name", "Monado CV10"
++        flavor.resValue "string", "app_name", "Parallax Monado"
+     }
+ 
+     flavorDimensions = ['deployment']
+@@ -350,6 +350,7 @@ aboutLibraries {
+ }
+ 
+ dependencies {
++    implementation "org.opencv:opencv:4.12.0"
+     testImplementation 'junit:junit:4.13.2'
+     implementation project(':src:xrt:auxiliary:cardboard')
+     implementation project(':src:xrt:auxiliary')
+diff --git a/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitActivity.java b/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitActivity.java
+--- a/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitActivity.java
++++ b/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitActivity.java
+@@ -56,6 +56,7 @@
+     private UsbDevice waitingForUsb;
+     private enum HidAction { SAMPLE, CALIBRATION, HEAD_SLAM, OPENXR, OPENXR_KIT }
+     private HidAction requestedHid;
++    private boolean useOptical;
+     private Thread hidWorker;
+     private Cv10KitCamera camera;
+     private int cameraFrames, metadataFrames;
+@@ -109,6 +110,17 @@
+         ScrollView scroll = new ScrollView(this);
+         scroll.addView(content);
+         setContentView(scroll);
++        if (Cv10KitTrackingService.available(this)) {
++            addButton(content, "启用 Parallax 双手柄光学定位（实验）", () -> startParallax(true));
++            addButton(content, "启用 Parallax 头显定位 + 双手柄指向（3DoF 模拟位置）", () -> startParallax(false));
++            addButton(content, "原厂 SDK 实验 · OpenXR 双手与头显定位",
++                    () -> requestHid(HidAction.OPENXR_KIT));
++            addButton(content, "停止 OpenXR 定位",
++                    () -> stopService(new Intent(this, Cv10KitTrackingService.class)));
++            addOutput(content).setText("光学模式请让两只灯环同时进入视野，失跟时自动估算位置。面向前方，手柄水平前指，按住各自的摇杆约 1 秒回正。扳机选择。");
++            trackingStatus = addOutput(content);
++            HandHeight.addControls(content);
++        }
+         addButton(content, "Refresh USB and camera devices · 刷新 USB 与相机", this::refresh);
+         inventory = addOutput(content);
+         addButton(content, "Sample locator HID · 采样定位器 HID", () -> requestHid(HidAction.SAMPLE));
+@@ -127,14 +139,6 @@
+                 () -> selectSlamFile(IMPORT_HAND_CONFIG));
+         addButton(content, "Replay both 6DoF controllers · 离线回放左右 6DoF 手柄", this::replayHands);
+         slamStatus = addOutput(content);
+-        if (Cv10KitTrackingService.available(this)) {
+-            addButton(content, "Start OpenXR head tracking · 启用 OpenXR 头显定位", () -> requestHid(HidAction.OPENXR));
+-            addButton(content, "Start OpenXR 6DoF kit · 启用 OpenXR 双手与头显定位",
+-                    () -> requestHid(HidAction.OPENXR_KIT));
+-            addButton(content, "Stop OpenXR head tracking · 停止 OpenXR 头显定位",
+-                    () -> stopService(new Intent(this, Cv10KitTrackingService.class)));
+-            trackingStatus = addOutput(content);
+-        }
+         if (Cv10KitSlam.available(this)) slamStatus.setText("Huawei SLAM module available · 原厂 SLAM 模块已就绪");
+         refresh();
+     }
+@@ -193,6 +197,12 @@
+         inventory.setText(details);
+     }
+ 
++    private void startParallax(boolean optical) {
++        if (waitingForUsb != null || hidWorker != null) return;
++        useOptical = optical;
++        requestHid(HidAction.OPENXR);
++    }
++
+     private void requestHid(HidAction operation) {
+         if (hidWorker != null || waitingForUsb != null) return;
+         if (Cv10KitTrackingService.busy()) {
+@@ -205,7 +215,7 @@
+         }
+         if (operation == HidAction.HEAD_SLAM || operation == HidAction.OPENXR || operation == HidAction.OPENXR_KIT) {
+             if (camera != null || cameraSave != null || slamWorker != null) return;
+-            if (!Cv10KitSlam.available(this)) {
++            if (operation != HidAction.OPENXR && !Cv10KitSlam.available(this)) {
+                 hidStatus.setText("Import the original ARM64 libarvr_slam.so first.");
+                 return;
+             }
+@@ -248,6 +258,7 @@
+             try {
+                 startForegroundService(new Intent(this, Cv10KitTrackingService.class)
+                         .putExtra(UsbManager.EXTRA_DEVICE, device)
++                        .putExtra(Cv10KitTrackingService.EXTRA_OPTICAL, useOptical && operation == HidAction.OPENXR)
+                         .putExtra(Cv10KitTrackingService.EXTRA_HANDS, operation == HidAction.OPENXR_KIT));
+                 hidStatus.setText("");
+             } catch (RuntimeException failure) {
+diff --git a/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitTrackingService.java b/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitTrackingService.java
+--- a/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitTrackingService.java
++++ b/src/xrt/targets/openxr_android/src/main/java/org/freedesktop/monado/openxr_runtime/Cv10KitTrackingService.java
+@@ -19,6 +19,8 @@
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.Looper;
++
++import dev.parallax.cv10.LocatorVideo;
+ import java.io.IOException;
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
+@@ -28,15 +30,17 @@
+ public final class Cv10KitTrackingService extends Service implements Cv10KitCamera.Frames {
+     private static final String CHANNEL = "cv10_locator_tracking";
+     private static final String STOP = "cv10.locator.STOP";
++    static final String EXTRA_OPTICAL = "cv10.locator.EXTRA_OPTICAL";
+     static final String EXTRA_HANDS = "cv10.locator.EXTRA_HANDS";
+     private static final int NOTIFICATION = 610;
+     private static final long STALE_NS = 250_000_000L;
+     private static final long INPUT_TIMEOUT_NS = 5_000_000_000L;
++    private static final float STICK_DEADZONE = 0.15f;
+ 
+     private static volatile Thread trackingWorker;
+     private static volatile String status = "OpenXR locator tracking is stopped.";
+     private static volatile TimedPose latest;
+-    private static volatile boolean trackingHands;
++    private static volatile ParallaxRuntimePose parallax;
+     private static volatile HandInput leftInput, rightInput;
+     private static volatile TimedPose leftPose, rightPose;
+ 
+@@ -59,8 +63,10 @@
+     private static final class HandInput {
+         final long arrivalNs;
+         final Cv10KitReport.Hand data;
+-
+-        HandInput(long arrivalNs, Cv10KitReport.Hand data) {
++        final HandPointer.Sample pointer;
++
++        HandInput(long arrivalNs, Cv10KitReport.Hand data, HandPointer.Sample pointer) {
++            this.pointer = pointer;
+             this.arrivalNs = arrivalNs;
+             this.data = data;
+         }
+@@ -83,17 +89,42 @@
+ 
+     static boolean busy() { return trackingWorker != null; }
+ 
+-    static boolean handsRequested() { return trackingHands && trackingRequested(); }
+-
+-    static String status() { return status; }
++    static boolean kitConnected(Context context) {
++        UsbManager usb = context.getSystemService(UsbManager.class);
++        if (usb == null) return false;
++        for (UsbDevice device : usb.getDeviceList().values()) {
++            if (device.getVendorId() == Cv10KitReport.VENDOR_ID
++                    && device.getProductId() == Cv10KitReport.PRODUCT_ID) return true;
++        }
++        return false;
++    }
++
++    static String status() {
++        if (!trackingRequested()) return status;
++        long now = System.nanoTime();
++        return status + (parallax == null ? "" : "\n" + ParallaxVisualProbe.handStatus(now)) + "\n定位器 HID：左手 " + (fresh(leftInput, now) ? "收到数据" : "等待数据")
++                + "　右手 " + (fresh(rightInput, now) ? "收到数据" : "等待数据");
++    }
++
++    static float fallbackEyeHeight() {
++        ParallaxRuntimePose visual = parallax;
++        return visual == null ? ParallaxRuntimePose.DEFAULT_EYE_HEIGHT_M : visual.eyeHeight();
++    }
+ 
+     private static boolean fresh(TimedPose sample, long now) {
+         return sample != null && sample.timeNs <= now && now - sample.timeNs <= STALE_NS;
+     }
+ 
++    private static boolean fresh(HandInput sample, long now) {
++        return sample != null && now - sample.arrivalNs <= STALE_NS;
++    }
++
+     static long readPose(float[] out) {
++        if (!trackingRequested()) return 0;
++        ParallaxRuntimePose visual = parallax;
++        if (visual != null) return visual.read(out, System.nanoTime());
+         TimedPose sample = latest;
+-        if (!trackingRequested() || !fresh(sample, System.nanoTime())) return 0;
++        if (!fresh(sample, System.nanoTime())) return 0;
+         Cv10KitReport.HmdPose pose = sample.pose;
+         out[0] = pose.x;
+         out[1] = pose.y;
+@@ -108,14 +139,41 @@
+     static long readHand(boolean right, float[] out, long[] poseTimestamp) {
+         HandInput input = right ? rightInput : leftInput;
+         long now = System.nanoTime();
+-        if (!handsRequested() || input == null || now - input.arrivalNs > STALE_NS) return 0;
++        if (!trackingRequested() || !fresh(input, now)) return 0;
+         TimedPose sample = right ? rightPose : leftPose;
+         boolean tracked = fresh(sample, now);
+         out[4] = tracked ? 1 : 0;
+         poseTimestamp[0] = tracked ? sample.timeNs : 0;
+         out[5] = (input.data.buttons & Cv10KitReport.Hand.CONFIRM) != 0 || input.data.trigger > 0 ? 1 : 0;
+         out[6] = (input.data.buttons & Cv10KitReport.Hand.BACK) != 0 ? 1 : 0;
+-        if (tracked) {
++        if (out.length >= 17) {
++            out[10] = Math.max(0, Math.min(1, input.data.trigger / 100));
++            out[11] = Math.max(0, Math.min(1, input.data.grip / 100));
++            float x = 2 * input.data.stickX - 1;
++            float y = 2 * input.data.stickY - 1;
++            float radius = (float) Math.hypot(x, y);
++            float weight = radius <= STICK_DEADZONE ? 0 : (Math.min(1, radius) - STICK_DEADZONE)
++                    / ((1 - STICK_DEADZONE) * radius);
++            out[12] = weight * x;
++            out[13] = weight * y;
++            out[14] = (input.data.buttons & Cv10KitReport.Hand.STICK_CLICK) != 0 ? 1 : 0;
++            out[15] = (input.data.buttons & Cv10KitReport.Hand.HOME) != 0 ? 1 : 0;
++            out[16] = (input.data.buttons & Cv10KitReport.Hand.CONFIRM) != 0 ? 1 : 0;
++        }
++        if (poseTimestamp.length > 1) {
++            poseTimestamp[1] = input.pointer != null && out.length >= 20 ? ParallaxVisualProbe.ring(right, now, out) : 0;
++        }
++        if (input.pointer != null) {
++            var q = input.pointer.orientation();
++            out[0] = (float) q.x();
++            out[1] = (float) q.y();
++            out[2] = (float) q.z();
++            out[3] = (float) q.w();
++            out[4] = 2; // IMU aiming with optional optical position in slots 17..19.
++            out[7] = input.pointer.epoch();
++            out[8] = PlaneSetup.correction(right, HandHeight.meters()); // Slot 8 is free only in pointer reports (type 2).
++            poseTimestamp[0] = input.arrivalNs;
++        } else if (tracked) {
+             Cv10KitReport.HmdPose pose = sample.pose;
+             out[0] = pose.qx;
+             out[1] = pose.qy;
+@@ -138,6 +196,7 @@
+             return START_NOT_STICKY;
+         }
+         if (worker != null) return START_NOT_STICKY;
++        HandHeight.load(this);
+         try {
+             showNotification();
+             if (trackingWorker != null) throw new IOException("Wait for the previous locator session to close.");
+@@ -149,8 +208,12 @@
+             }
+             status = "Starting OpenXR locator tracking…";
+             boolean hands = intent.getBooleanExtra(EXTRA_HANDS, false);
+-            trackingHands = hands;
+-            worker = new Thread(() -> runTracking(usb, device, hands), "CV10 locator tracking");
++            // Use the same nominal eye height as the CV10 3DoF presentation path.
++            float eyeHeight = getSharedPreferences("cv10_simulation", MODE_PRIVATE)
++                    .getFloat("height", ParallaxRuntimePose.DEFAULT_EYE_HEIGHT_M);
++            boolean optical = intent.getBooleanExtra(EXTRA_OPTICAL, false);
++            parallax = hands ? null : new ParallaxRuntimePose(eyeHeight, optical);
++            worker = new Thread(() -> runTracking(usb, device, hands, optical), "CV10 locator tracking");
+             trackingWorker = worker;
+             worker.start();
+         } catch (IOException | RuntimeException failure) {
+@@ -180,8 +243,55 @@
+         }
+     }
+ 
+-    private void runTracking(UsbManager usb, UsbDevice device, boolean useHands) {
++    private void runTracking(UsbManager usb, UsbDevice device, boolean useHands, boolean optical) {
+         Thread job = Thread.currentThread();
++        try {
++            if (!useHands) {
++                var visual = parallax;
++                status = "Parallax is preparing a stereo reference. Look straight at a bright, textured scene.";
++                var left = new HandPointer(false);
++                var right = new HandPointer(true);
++                ParallaxVisualProbe.runRuntime(usb, device,
++                        (seconds, frames, clock) -> LocatorVideo.stream(usb, device, frames, clock),
++                        report -> status = report, visual, (report, arrival) -> {
++                            leftInput = handInput(report, false, arrival, leftInput, left);
++                            rightInput = handInput(report, true, arrival, rightInput, right);
++                        }, optical ? ledTemplate() : null);
++                return;
++            }
++            runHuaweiTracking(job, usb, device, useHands);
++        } catch (InterruptedException stopped) {
++            job.interrupt();
++        } catch (IOException | RuntimeException | LinkageError failure) {
++            if (!job.isInterrupted()) status = "OpenXR locator tracking failed: " + failure.getMessage();
++        } finally {
++            parallax = null;
++            latest = null;
++            clearHands();
++            main.post(() -> {
++                if (trackingWorker == job) {
++                    trackingWorker = null;
++                }
++                if (worker == job) {
++                    worker = null;
++                    closeCamera();
++                    stopSelf();
++                }
++            });
++        }
++    }
++
++    private byte[] ledTemplate() throws IOException {
++        try (var stream = getAssets().open("cv10-kit-sdk/hand-config.bin");
++             var result = new java.io.ByteArrayOutputStream()) {
++            byte[] chunk = new byte[4096];
++            for (int n; (n = stream.read(chunk)) != -1;) result.write(chunk, 0, n);
++            return result.toByteArray();
++        }
++    }
++
++    private void runHuaweiTracking(Thread job, UsbManager usb, UsbDevice device, boolean useHands)
++            throws IOException, InterruptedException {
+         try (Cv10KitHid hid = Cv10KitHid.open(usb, device)) {
+             Cv10KitCalibration.Calibration locator = Cv10KitCalibration.read(hid, Cv10KitCalibration.Component.LOCATOR);
+             if (locator == null) throw new IOException("The locator did not supply SLAM calibration.");
+@@ -203,24 +313,6 @@
+                     track(hid, slam, hands);
+                 }
+             }
+-        } catch (InterruptedException stopped) {
+-            job.interrupt();
+-        } catch (IOException | RuntimeException failure) {
+-            if (!job.isInterrupted()) status = "OpenXR locator tracking failed: " + failure.getMessage();
+-        } finally {
+-            latest = null;
+-            clearHands();
+-            main.post(() -> {
+-                if (trackingWorker == job) {
+-                    trackingHands = false;
+-                    trackingWorker = null;
+-                }
+-                if (worker == job) {
+-                    worker = null;
+-                    closeCamera();
+-                    stopSelf();
+-                }
+-            });
+         }
+     }
+ 
+@@ -294,12 +386,17 @@
+ 
+     private static HandInput updateHand(Cv10KitHands hands, byte[] report, boolean right, long arrival,
+             HandInput previous) throws IOException {
++        HandInput sample = handInput(report, right, arrival, previous, null);
++        if (sample != previous) hands.push(sample.data, right);
++        return sample;
++    }
++
++    private static HandInput handInput(byte[] report, boolean right, long arrival, HandInput previous, HandPointer pointer) {
+         Cv10KitReport.Hand current = Cv10KitReport.hand(report, right);
+         if (current == null || previous != null && current.deviceNs == previous.data.deviceNs) return previous;
+         // The u32 clock can roll over or reset if a controller reconnects.
+         if (previous == null || current.deviceNs > previous.data.deviceNs || arrival - previous.arrivalNs > STALE_NS) {
+-            hands.push(current, right);
+-            return new HandInput(arrival, current);
++            return new HandInput(arrival, current, pointer == null ? null : pointer.update(current));
+         }
+         return previous;
+     }
